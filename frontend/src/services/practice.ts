@@ -7,12 +7,14 @@ import type { PersonalModelStatus, TrainingSampleInput } from "./training";
 
 export type PracticeMode = "letter" | "word" | "phrase";
 export type PracticeDifficulty = "beginner" | "intermediate" | "advanced";
+/** Cómo se hace el reto: deletreando ("letter") o con señas de palabra completa ("word"). */
+export type PracticeEngine = "letter" | "word";
 
 export type PracticeChallenge = {
   mode: PracticeMode;
   difficulty: PracticeDifficulty;
   text: string;
-  source: "library" | "qwen" | "fallback";
+  source: "library" | "qwen" | "fallback" | "word_model";
 };
 
 export type PracticeProgress = {
@@ -63,11 +65,13 @@ export async function getPracticeChallenge(
   mode: PracticeMode,
   difficulty: PracticeDifficulty,
   useAi = true,
+  engine: PracticeEngine = "letter",
 ): Promise<PracticeChallenge> {
   const params = new URLSearchParams({
     mode,
     difficulty,
     use_ai: String(useAi),
+    engine,
   });
 
   const response = await authenticatedFetch(

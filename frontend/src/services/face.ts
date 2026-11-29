@@ -4,6 +4,7 @@
  */
 import { apiJson } from "./api";
 import { authenticatedFetch, readApiError } from "./auth";
+import type { Template } from "./templates";
 
 export type FaceStatus = {
   enrolled: boolean;
@@ -41,6 +42,23 @@ export const saveFace = (image: Blob) =>
 
 export const verifyFace = (image: Blob) =>
   upload<FaceVerification>(`${BASE}/verify`, "POST", image, "No se pudo verificar el rostro");
+
+export type FaceIdentification = {
+  identified: boolean;
+  reason: "match" | "no_face" | "unknown" | "ambiguous" | "no_enrollments";
+  similarity: number;
+  /** Cuenta de la persona reconocida (solo cuando identified=true). */
+  user_id?: number;
+  display_name: string | null;
+  is_current_user: boolean;
+  /** Plantillas propias de la persona reconocida. */
+  templates?: Template[];
+  message: string;
+};
+
+/** Identificación 1:N contra todos los rostros registrados (POST /api/face/identify). */
+export const identifyFace = (image: Blob) =>
+  upload<FaceIdentification>("/api/face/identify", "POST", image, "No se pudo identificar el rostro");
 
 export const deleteFace = () => apiJson<void>(BASE, { method: "DELETE" });
 

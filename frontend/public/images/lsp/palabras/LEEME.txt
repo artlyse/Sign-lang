@@ -1,0 +1,36 @@
+IMÁGENES DE SEÑAS DE PALABRA COMPLETA (módulo Práctica)
+
+Coloca aquí una imagen por palabra con EXACTAMENTE estos nombres.
+Formatos aceptados, en este orden de preferencia: .gif (recomendado si la seña
+tiene movimiento), .png, .jpg, .webp. Ejemplo: HOLA.gif o HOLA.png
+
+Regla: mayúsculas, sin tildes, '_' en lugar de espacios. La Ñ se conserva.
+
+Palabra         Archivo
+------------------------------------
+ADIOS           ADIOS.gif
+AMARILLO        AMARILLO.gif
+ANARANJADO      ANARANJADO.gif
+AZUL            AZUL.gif
+BIEN            BIEN.gif
+BLANCO          BLANCO.gif
+BUENAS NOCHES   BUENAS_NOCHES.gif
+BUENAS TARDES   BUENAS_TARDES.gif
+BUENOS DIAS     BUENOS_DIAS.gif
+COLORES         COLORES.gif
+COMPAÑERO       COMPAÑERO.gif
+CUIDATE         CUIDATE.gif
+CÓMO ESTAS      COMO_ESTAS.gif
+FAMILIA         FAMILIA.gif
+GRACIAS         GRACIAS.gif
+HERMANA         HERMANA.gif
+HERMANO         HERMANO.gif
+HIJA            HIJA.gif
+HIJO            HIJO.gif
+HOLA            HOLA.gif
+INGENIERO       INGENIERO.gif
+MAL             MAL.gif
+MAMÁ            MAMA.gif
+MARRON          MARRON.gif
+PAPA            PAPA.gif
+PERDON          PERDON.gif

@@ -1,6 +1,7 @@
 """Endpoints del módulo de práctica: retos, progreso e intentos."""
 
 import asyncio
+import random
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -14,7 +15,9 @@ from app.services.practice_service import (
     recent_attempts,
     record_attempt,
     serialize_progress,
+    word_sign_challenges,
 )
+from app.services.word_recognition_service import word_recognition_service
 from app.services.sentence_corrector_service import sentence_corrector_service
 from app.services import training_service
 from app.services.learning_context import reset_learning_user, set_learning_user
@@ -32,12 +35,23 @@ async def get_challenge(
         pattern="^(beginner|intermediate|advanced)$",
     ),
     use_ai: bool = Query(True),
+    # "word": el reto se hace con señas de palabra completa; "letter": deletreando.
+    engine: str = Query("letter", pattern="^(letter|word)$"),
     current_user: User = Depends(get_current_user),
 ):
     del current_user
 
     source = "library"
     text = create_challenge(mode, difficulty)
+
+    if mode == "word" and engine == "word":
+        # Solo palabras que el modelo de señas completas puede reconocer.
+        options = word_sign_challenges(word_recognition_service.labels, difficulty)
+        if options:
+            text = random.choice(options)
+            source = "word_model"
+        else:
+            source = "fallback"
 
     if mode == "phrase" and use_ai:
         try:

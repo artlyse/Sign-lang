@@ -21,13 +21,21 @@ from sqlalchemy.orm import Session
 from app.core.dependencies import get_current_user
 from app.database import get_db
 from app.models.user import User
-from app.models.community import FaceEnrollment
+from app.models.community import FaceEnrollment, PhraseTemplate
+from app.api.templates import serialize as serialize_template
 from app.models.user_profile import UserProfile
 from app.config import SECRET_KEY
 
 router = APIRouter(prefix="/api/users/me/face", tags=["perfil facial"])
+# Identificación 1:N (compara contra todos los rostros registrados).
+identify_router = APIRouter(prefix="/api/face", tags=["reconocimiento facial"])
 MAX_SIZE = 5 * 1024 * 1024
 ALLOWED = {"image/jpeg", "image/png", "image/webp"}
+MATCH_THRESHOLD = 0.45
+# Diferencia mínima entre el mejor y el segundo candidato para evitar confusiones 1:N.
+IDENTIFY_MARGIN = 0.05
+# Caché de plantillas descifradas: user_id -> (updated_at, vector).
+_embedding_cache: dict[int, tuple[Any, np.ndarray]] = {}
 
 
 def _cipher():
@@ -166,7 +174,7 @@ async def verify_face(
     enrolled = np.asarray(json.loads(_decrypt(row.embedding_json.encode("ascii")).decode("utf-8")), dtype=np.float32)
     similarity = float(np.dot(candidate, enrolled) / (np.linalg.norm(candidate) * np.linalg.norm(enrolled) + 1e-12))
     # Umbral conservador inicial; debe calibrarse con pruebas reales de la cámara.
-    matched = similarity >= 0.45
+    matched = similarity >= MATCH_THRESHOLD
     profile = db.get(UserProfile, user.id)
     display_name = (profile.display_name if profile and profile.display_name else user.username)
     return {"verified": matched, "similarity": round(similarity, 4),
@@ -174,9 +182,94 @@ async def verify_face(
             "message": "Rostro verificado para esta cuenta." if matched else "El rostro no coincide con el registrado."}
 
 
+def _enrolled_matrix(db: Session) -> tuple[list[int], np.ndarray]:
+    """Devuelve (user_ids, matriz N x D) con las plantillas registradas."""
+    rows = (db.query(FaceEnrollment.user_id, FaceEnrollment.updated_at, FaceEnrollment.embedding_json)
+              .filter(FaceEnrollment.embedding_json.isnot(None)).all())
+    live_ids = {row.user_id for row in rows}
+    for stale in set(_embedding_cache) - live_ids:
+        _embedding_cache.pop(stale, None)
+    ids: list[int] = []
+    vectors: list[np.ndarray] = []
+    for user_id, updated_at, embedding_json in rows:
+        cached = _embedding_cache.get(user_id)
+        if cached is None or cached[0] != updated_at:
+            try:
+                raw = _cipher().decrypt(embedding_json.encode("ascii"))
+                vector = np.asarray(json.loads(raw.decode("utf-8")), dtype=np.float32)
+            except Exception:
+                continue  # Plantilla corrupta o cifrada con otra clave: se ignora.
+            norm = float(np.linalg.norm(vector))
+            if not norm:
+                continue
+            cached = (updated_at, vector / norm)
+            _embedding_cache[user_id] = cached
+        ids.append(user_id)
+        vectors.append(cached[1])
+    if not vectors:
+        return [], np.empty((0, 0), dtype=np.float32)
+    return ids, np.vstack(vectors)
+
+
+@identify_router.post("/identify")
+async def identify_face(
+    image: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Identificación 1:N: busca a quién pertenece el rostro entre todas las cuentas registradas.
+
+    Si la imagen no contiene exactamente un rostro, responde 200 con `identified=false`
+    y `reason="no_face"` para que el cliente pueda seguir intentando sin tratarlo como error.
+    """
+    data = await _read_image(image)
+    ids, matrix = _enrolled_matrix(db)
+    if not ids:
+        return {"identified": False, "reason": "no_enrollments", "similarity": 0.0,
+                "display_name": None, "is_current_user": False,
+                "message": "Todavía no hay rostros registrados."}
+    try:
+        candidate = _embedding(data)
+    except HTTPException as exc:
+        if exc.status_code != 422:
+            raise
+        return {"identified": False, "reason": "no_face", "similarity": 0.0,
+                "display_name": None, "is_current_user": False, "message": exc.detail}
+
+    scores = matrix @ candidate
+    order = np.argsort(scores)[::-1]
+    best = float(scores[order[0]])
+    second = float(scores[order[1]]) if len(order) > 1 else -1.0
+    identified = best >= MATCH_THRESHOLD and (best - second) >= IDENTIFY_MARGIN
+    if not identified:
+        ambiguous = best >= MATCH_THRESHOLD
+        return {"identified": False, "reason": "ambiguous" if ambiguous else "unknown",
+                "similarity": round(best, 4), "display_name": None, "is_current_user": False,
+                "message": "El rostro se parece a más de una persona registrada." if ambiguous
+                           else "No se reconoce a la persona."}
+
+    matched_id = ids[int(order[0])]
+    matched_user = db.get(User, matched_id)
+    profile = db.get(UserProfile, matched_id)
+    display_name = (profile.display_name if profile and profile.display_name
+                    else matched_user.username if matched_user else None)
+    is_current = matched_id == user.id
+    # Plantillas propias de la persona reconocida (públicas y privadas), para que el
+    # Traductor le sugiera sus frases aunque la sesión sea de otra cuenta.
+    template_rows = (db.query(PhraseTemplate).filter(PhraseTemplate.owner_id == matched_id)
+                       .order_by(PhraseTemplate.updated_at.desc()).limit(100).all())
+    owner_label = "Mi cuenta" if is_current else f"De {display_name}"
+    templates = [serialize_template(row, owner_label, display_name) for row in template_rows]
+    return {"identified": True, "reason": "match", "similarity": round(best, 4),
+            "user_id": matched_id, "display_name": display_name, "is_current_user": is_current,
+            "templates": templates,
+            "message": f"Persona reconocida: {display_name}."}
+
+
 @router.delete("", status_code=204)
 def delete_face(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     row = db.get(FaceEnrollment, user.id)
+    _embedding_cache.pop(user.id, None)
     if row:
         old_path = Path(row.image_path) if row.image_path else None
         db.delete(row)
