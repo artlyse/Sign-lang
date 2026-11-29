@@ -3,12 +3,15 @@
   "AMARILLO",
   "ANARANJADO",
   "AZUL",
+  "BIEN",
   "BLANCO",
   "BUENAS_NOCHES",
   "BUENAS_TARDES",
   "BUENOS_DIAS",
   "COLORES",
+  "COMPAÑERO",
   "CUIDATE",
+  "CÓMO_ESTAS",
   "FAMILIA",
   "GRACIAS",
   "HERMANA",
@@ -16,7 +19,10 @@
   "HIJA",
   "HIJO",
   "HOLA",
+  "INGENIERO",
+  "MAL",
   "MAMÁ",
   "MARRON",
-  "PAPA"
+  "PAPA",
+  "PERDON"
 ]

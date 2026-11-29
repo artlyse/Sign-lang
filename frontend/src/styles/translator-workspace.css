@@ -1271,3 +1271,52 @@ html[data-theme="dark"] .tw-segmented button.active {
     max-height: none;
   }
 }
+
+/* Cantidad de plantillas cargadas de la persona reconocida */
+.tw-person-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  opacity: 0.8;
+}
+
+/* Persona de otra cuenta reconocida por rostro (sus datos caducan) */
+.tw-guest-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--tw-surface-2);
+  color: var(--tw-muted);
+  cursor: pointer;
+}
+
+.tw-guest-clear:hover {
+  color: #dc2626;
+}
+
+.tw-guest-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--tw-surface-2);
+  color: var(--tw-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.tw-guest-notice.absent {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+html[data-theme="dark"] .tw-guest-notice.absent {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}

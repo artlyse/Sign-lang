@@ -55,6 +55,7 @@ app.include_router(training.router)
 app.include_router(templates.router)
 app.include_router(gestures.router)
 app.include_router(face.router)
+app.include_router(face.identify_router)
 app.include_router(recognition_ws_router)
 
 
