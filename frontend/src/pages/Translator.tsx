@@ -27,9 +27,10 @@ import {
   Volume2,
   VolumeX,
   WholeWord,
+  X,
 } from "lucide-react";
 import "../styles/translator-workspace.css";
-import { captureFrame, getFaceStatus, verifyFace } from "../services/face";
+import { captureFrame, identifyFace } from "../services/face";
 import { listTemplates, suggestPhrases } from "../services/templates";
 import type { Template } from "../services/templates";
 import { API_URL, getUserProfile } from "../services/auth";
@@ -78,6 +79,16 @@ const MIRROR_LANDMARK_X = false;
 // Si la mano permanece fuera este tiempo, se cierra/corrige la palabra.
 // Una ausencia mas corta solo desbloquea letras repetidas, por ejemplo LL.
 const WORD_GAP_MS = 950;
+// Reconocimiento facial continuo (1:N).
+const FACE_INTERVAL_MS = 3000;
+const FACE_MAX_MISSES = 3;
+// Seguridad: los datos de una persona de OTRA cuenta (nombre y plantillas) se
+// borran del Traductor si deja de aparecer en la cámara durante este tiempo.
+const GUEST_TIMEOUT_MS = 60_000;
+// A partir de este tiempo sin verla se muestra la cuenta regresiva.
+const GUEST_ABSENT_MS = 7_000;
+// Valor del selector de plantillas que muestra las de la persona reconocida.
+const PERSON_TEMPLATES = "person";
 // En modo Palabra no cerramos el gesto ante un único frame perdido.
 const WORD_HAND_ABSENCE_MS = 280;
 
@@ -318,8 +329,33 @@ function Translator() {
   // Nombre usado en las frases {nombre}: el del rostro reconocido tiene prioridad.
   const [faceName, setFaceName] = useState<string | null>(null);
   const [accountName, setAccountName] = useState<string | null>(null);
-  const [faceEnrolled, setFaceEnrolled] = useState(false);
-  const faceAttemptsRef = useRef(0);
+  // Reconocimiento continuo 1:N: se puede pausar y la preferencia se recuerda.
+  const [faceContinuous, setFaceContinuous] = useState(() => {
+    try {
+      return localStorage.getItem("face_continuous") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const faceInFlightRef = useRef(false);
+  const faceMissesRef = useRef(0);
+  const faceNameRef = useRef<string | null>(null);
+  // Persona reconocida por rostro (puede ser de otra cuenta) y sus plantillas.
+  const facePersonIdRef = useRef<number | null>(null);
+  const [personTemplates, setPersonTemplates] = useState<Template[]>([]);
+  // true si la persona reconocida NO es la dueña de la sesión (invitado).
+  const [faceIsGuest, setFaceIsGuestState] = useState(false);
+  // Copias en ref: el ciclo continuo usa un cierre creado al encender la cámara.
+  const faceIsGuestRef = useRef(false);
+  const personTemplatesRef = useRef<Template[]>([]);
+  const setFaceIsGuest = (value: boolean) => {
+    faceIsGuestRef.current = value;
+    setFaceIsGuestState(value);
+  };
+  const faceLastSeenRef = useRef(0);
+  // Segundos que faltan para borrar los datos del invitado (null = está presente).
+  const [guestRemaining, setGuestRemaining] = useState<number | null>(null);
+  const faceToastTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     listTemplates("all")
@@ -329,15 +365,14 @@ function Translator() {
     getUserProfile()
       .then((profile) => setAccountName(profile.display_name || null))
       .catch(() => undefined);
-
-    getFaceStatus()
-      .then((face) => setFaceEnrolled(face.recognition_ready))
-      .catch(() => setFaceEnrolled(false));
   }, []);
 
   const chooseTemplate = (id: string) => {
     setActiveTemplateIdState(id);
-    setActiveTemplateId(id);
+    // "person" y las plantillas de la persona reconocida dependen de quién esté
+    // frente a la cámara: no se guardan como preferencia de la cuenta.
+    const isPersonTemplate = personTemplatesRef.current.some((t) => t.id === id);
+    if (id !== PERSON_TEMPLATES && !isPersonTemplate) setActiveTemplateId(id);
   };
 
   const {
@@ -1187,61 +1222,169 @@ const initialize = async () => {
   const currentWord =
     language.resolved_word || language.preview_word || language.raw_word || "";
 
-  // Reconoce a la persona con su rostro registrado. El nombre obtenido se usa
-  // en las frases de la plantilla ({nombre}). `silent` evita avisos de error
-  // en los intentos automáticos.
-  const presentarme = async (silent = false) => {
-    if (!videoRef.current) return false;
-    setFaceBusy(true);
-    if (!silent) setFaceMessage(null);
-    try {
-      const frame = await captureFrame(videoRef.current);
-      const result = await verifyFace(frame);
-      if (result.verified && result.display_name) {
-        setFaceName(result.display_name);
-        setFaceMessage({
-          type: "ok",
-          text: `Hola, ${result.display_name}. Tus frases ya usan tu nombre.`,
-        });
-        window.setTimeout(() => setFaceMessage(null), 5000);
-        return true;
-      }
-      if (!silent) {
-        setFaceMessage({ type: "error", text: result.message });
-        window.setTimeout(() => setFaceMessage(null), 5000);
-      }
-    } catch (error) {
-      if (!silent) {
-        setFaceMessage({
-          type: "error",
-          text: error instanceof Error ? error.message : "No se pudo verificar el rostro.",
-        });
-        window.setTimeout(() => setFaceMessage(null), 5000);
-      }
-    } finally {
-      setFaceBusy(false);
-    }
-    return false;
+  const showFaceToast = (type: "ok" | "error", text: string) => {
+    window.clearTimeout(faceToastTimerRef.current);
+    setFaceMessage({ type, text });
+    faceToastTimerRef.current = window.setTimeout(() => setFaceMessage(null), 5000);
   };
 
-  // Reconocimiento automático: con la cámara activa y un rostro registrado,
-  // se intenta identificar a la persona (hasta 4 intentos, cada 4 s).
+  useEffect(() => () => window.clearTimeout(faceToastTimerRef.current), []);
+
+  // Quita del Traductor el nombre y las plantillas de la persona reconocida.
+  // Solo se borran de esta pantalla (memoria); nada se elimina de la base de datos.
+  const clearFacePerson = () => {
+    const guestIds = new Set(personTemplatesRef.current.map((t) => t.id));
+    facePersonIdRef.current = null;
+    faceNameRef.current = null;
+    faceMissesRef.current = 0;
+    personTemplatesRef.current = [];
+    setFaceName(null);
+    setPersonTemplates([]);
+    setFaceIsGuest(false);
+    setGuestRemaining(null);
+    setActiveTemplateIdState((current) =>
+      current === PERSON_TEMPLATES || guestIds.has(current) ? getActiveTemplateId() : current,
+    );
+  };
+
+  // Cuenta regresiva del invitado: si no se le ve en la cámara durante
+  // GUEST_TIMEOUT_MS, se borran sus datos. Se basa en la hora en que se le vio
+  // por última vez, así que también corre con la cámara apagada, el modo
+  // continuo en pausa o la pestaña oculta.
   useEffect(() => {
-    if (cameraState !== "live" || !faceEnrolled || faceName) return;
-    if (faceAttemptsRef.current >= 4) return;
-
-    const timer = window.setTimeout(async () => {
-      faceAttemptsRef.current += 1;
-      const ok = await presentarme(true);
-      if (!ok && faceAttemptsRef.current < 4) {
-        // fuerza un nuevo intento cambiando el estado del efecto
-        setFaceBusy(false);
+    if (!faceIsGuest) return;
+    const timer = window.setInterval(() => {
+      const absent = Date.now() - faceLastSeenRef.current;
+      if (absent >= GUEST_TIMEOUT_MS) {
+        const name = faceNameRef.current;
+        clearFacePerson();
+        showFaceToast(
+          "ok",
+          `${name ?? "La persona"} dejó de aparecer en la cámara. Se quitaron su nombre y sus plantillas del Traductor.`,
+        );
+        return;
       }
-    }, faceAttemptsRef.current === 0 ? 1500 : 4000);
-
-    return () => window.clearTimeout(timer);
+      setGuestRemaining(
+        absent >= GUEST_ABSENT_MS ? Math.ceil((GUEST_TIMEOUT_MS - absent) / 1000) : null,
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraState, faceEnrolled, faceName, faceBusy]);
+  }, [faceIsGuest]);
+
+  // Identifica (1:N) a la persona frente a la cámara entre todos los rostros
+  // registrados. El nombre obtenido se usa en las frases de la plantilla
+  // ({nombre}). `silent` evita avisos en los intentos automáticos.
+  // Devuelve false si hubo un error que debe detener el modo continuo.
+  const presentarme = async (silent = false) => {
+    if (!videoRef.current || faceInFlightRef.current) return true;
+    faceInFlightRef.current = true;
+    if (!silent) {
+      setFaceBusy(true);
+      setFaceMessage(null);
+    }
+    try {
+      const frame = await captureFrame(videoRef.current, 0.8);
+      const result = await identifyFace(frame);
+      if (result.identified && result.display_name) {
+        faceMissesRef.current = 0;
+        faceLastSeenRef.current = Date.now();
+        setGuestRemaining(null);
+        setFaceIsGuest(!result.is_current_user);
+        const personId = result.user_id ?? null;
+        const changed =
+          facePersonIdRef.current !== personId || faceNameRef.current !== result.display_name;
+        if (changed) {
+          const loaded = result.templates ?? [];
+          facePersonIdRef.current = personId;
+          faceNameRef.current = result.display_name;
+          personTemplatesRef.current = loaded;
+          setFaceName(result.display_name);
+          setPersonTemplates(loaded);
+          // Con plantillas propias, se activan solas para sugerir sus frases.
+          setActiveTemplateIdState(loaded.length > 0 ? PERSON_TEMPLATES : getActiveTemplateId());
+          const plantillas =
+            loaded.length === 0
+              ? "No tiene plantillas propias."
+              : `Se cargaron ${loaded.length} plantilla${loaded.length === 1 ? "" : "s"} suya${loaded.length === 1 ? "" : "s"}.`;
+          showFaceToast(
+            "ok",
+            result.is_current_user
+              ? `Hola, ${result.display_name}. Tus frases ya usan tu nombre. ${plantillas}`
+              : `Persona reconocida: ${result.display_name}. ${plantillas} Se quitarán si deja de aparecer en la cámara por 1 minuto.`,
+          );
+        }
+        return true;
+      }
+      // Dueño de la sesión: tras varios fallos seguidos se vuelve al nombre de la
+      // cuenta. Invitado: sus datos se mantienen hasta que pase 1 minuto sin
+      // verlo (lo controla la cuenta regresiva).
+      faceMissesRef.current += 1;
+      if (
+        faceNameRef.current &&
+        !faceIsGuestRef.current &&
+        faceMissesRef.current >= FACE_MAX_MISSES
+      ) {
+        clearFacePerson();
+      }
+      if (!silent) showFaceToast("error", result.message);
+      return true;
+    } catch (error) {
+      const text = error instanceof Error ? error.message : "No se pudo identificar el rostro.";
+      if (!silent) {
+        showFaceToast("error", text);
+        return true;
+      }
+      showFaceToast("error", `Reconocimiento continuo pausado: ${text}`);
+      return false;
+    } finally {
+      faceInFlightRef.current = false;
+      if (!silent) setFaceBusy(false);
+    }
+  };
+
+  const toggleFaceContinuous = () => {
+    setFaceContinuous((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem("face_continuous", String(next));
+      } catch {
+        /* sin almacenamiento: la preferencia solo dura esta sesión */
+      }
+      if (!next) {
+        faceMissesRef.current = 0;
+      }
+      return next;
+    });
+  };
+
+  // Reconocimiento continuo: mientras la cámara está activa y la pestaña
+  // visible, se identifica a la persona cada FACE_INTERVAL_MS. Un error del
+  // servidor (p. ej. modelo no instalado) pausa el modo para no saturarlo.
+  useEffect(() => {
+    if (cameraState !== "live" || !faceContinuous) return;
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const tick = async () => {
+      if (cancelled) return;
+      if (document.visibilityState === "visible") {
+        const keepGoing = await presentarme(true);
+        if (!keepGoing) {
+          if (!cancelled) setFaceContinuous(false);
+          return;
+        }
+      }
+      if (!cancelled) timer = window.setTimeout(tick, FACE_INTERVAL_MS);
+    };
+
+    timer = window.setTimeout(tick, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraState, faceContinuous]);
 
   const personName = faceName || accountName;
 
@@ -1263,13 +1406,31 @@ const initialize = async () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isListening]);
 
-  // Plantilla activa ("all" = todas las visibles para la cuenta).
-  const activeTemplates =
-    activeTemplateId === "all"
-      ? templates
-      : templates.filter((t) => t.id === activeTemplateId);
+  // Plantillas visibles: primero las de la persona reconocida (aunque sea de
+  // otra cuenta), luego las de la cuenta y la comunidad, sin repetir.
+  const personTemplateIds = new Set(personTemplates.map((t) => t.id));
+  const visibleTemplates = [
+    ...personTemplates,
+    ...templates.filter((t) => !personTemplateIds.has(t.id)),
+  ];
+  const showingPerson =
+    activeTemplateId === PERSON_TEMPLATES && personTemplates.length > 0;
+
+  // Plantilla activa ("all" = todas, "person" = las de la persona reconocida).
+  const activeTemplates = showingPerson
+    ? personTemplates
+    : activeTemplateId === "all" || activeTemplateId === PERSON_TEMPLATES
+      ? visibleTemplates
+      : visibleTemplates.filter((t) => t.id === activeTemplateId);
   const activeTemplate =
-    activeTemplateId === "all" ? null : activeTemplates[0] ?? null;
+    showingPerson || activeTemplateId === "all" || activeTemplateId === PERSON_TEMPLATES
+      ? null
+      : activeTemplates[0] ?? null;
+  const templateSelectValue = showingPerson
+    ? PERSON_TEMPLATES
+    : activeTemplate
+      ? activeTemplateId
+      : "all";
 
   // Lo señado hasta ahora: palabras cerradas + letras de la palabra en curso.
   const signedSoFar = [...language.sentence_words, language.raw_word]
@@ -1277,7 +1438,7 @@ const initialize = async () => {
     .join(" ");
   const phraseSuggestions = suggestPhrases(
     signedSoFar,
-    activeTemplates.length > 0 ? activeTemplates : templates,
+    activeTemplates.length > 0 ? activeTemplates : visibleTemplates,
     personName,
   );
 
@@ -1402,12 +1563,27 @@ const initialize = async () => {
             disabled={faceBusy || cameraState !== "live"}
             title={
               faceName
-                ? `Reconocido por rostro: ${faceName}. Pulsa para volver a verificar.`
-                : "Reconoce tu rostro registrado para usar tu nombre en las frases"
+                ? `Reconocido por rostro: ${faceName}. Pulsa para volver a identificar.`
+                : "Identifica a la persona frente a la cámara para usar su nombre en las frases"
             }
           >
             {faceBusy ? <Loader2 size={17} className="tw-spin" /> : <UserCheck size={17} />}
             <span>{faceName ? faceName : "Presentarme"}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`tw-icon-button ${faceContinuous ? "active" : ""}`}
+            onClick={toggleFaceContinuous}
+            aria-pressed={faceContinuous}
+            title={
+              faceContinuous
+                ? "Reconocimiento facial continuo activo. Pulsa para pausarlo."
+                : "Reconocimiento facial continuo en pausa. Pulsa para reanudarlo."
+            }
+          >
+            <ScanFace size={17} />
+            <span>{faceContinuous ? "Continuo" : "En pausa"}</span>
           </button>
 
           <div
@@ -1669,15 +1845,24 @@ const initialize = async () => {
               <label className="tw-template-select" title="Plantilla de frases activa">
                 <LayoutTemplate size={15} />
                 <select
-                  value={activeTemplate ? activeTemplateId : "all"}
+                  value={templateSelectValue}
                   onChange={(event) => chooseTemplate(event.target.value)}
                   aria-label="Plantilla activa"
                 >
+                  {personTemplates.length > 0 && faceName && (
+                    <option value={PERSON_TEMPLATES}>
+                      Plantillas de {faceName} ({personTemplates.length})
+                    </option>
+                  )}
                   <option value="all">Todas las plantillas</option>
-                  {templates.map((template) => (
+                  {visibleTemplates.map((template) => (
                     <option key={template.id} value={template.id}>
                       {template.name}
-                      {template.owner === "Mi cuenta" ? " (mía)" : ""}
+                      {template.owner === "Mi cuenta"
+                        ? " (mía)"
+                        : personTemplateIds.has(template.id) && faceName
+                          ? ` (de ${faceName})`
+                          : ""}
                     </option>
                   ))}
                 </select>
@@ -1686,14 +1871,57 @@ const initialize = async () => {
                 className={`tw-person ${faceName ? "face" : ""}`}
                 title={
                   faceName
-                    ? "Nombre obtenido del reconocimiento facial"
-                    : "Nombre de la cuenta (pulsa Presentarme para usar tu rostro)"
+                    ? `Reconocido por rostro: ${faceName}. ${
+                        personTemplates.length > 0
+                          ? `Sus ${personTemplates.length} plantilla(s) están cargadas.`
+                          : "No tiene plantillas propias."
+                      }`
+                    : "Nombre de la cuenta (pulsa Presentarme para identificar a la persona)"
                 }
               >
                 {faceName ? <ScanFace size={14} /> : <UserRound size={14} />}
                 {personName || "Sin nombre"}
+                {faceName && personTemplates.length > 0 && (
+                  <small className="tw-person-count">· {personTemplates.length}</small>
+                )}
               </span>
+              {faceIsGuest && faceName && (
+                <button
+                  type="button"
+                  className="tw-guest-clear"
+                  onClick={() => {
+                    const name = faceNameRef.current;
+                    clearFacePerson();
+                    showFaceToast("ok", `Se quitaron el nombre y las plantillas de ${name ?? "la persona"}.`);
+                  }}
+                  title="Quitar ahora el nombre y las plantillas de esta persona"
+                  aria-label={`Quitar los datos de ${faceName}`}
+                >
+                  <X size={13} />
+                </button>
+              )}
             </div>
+
+            {faceIsGuest && faceName && (
+              <div
+                className={`tw-guest-notice ${guestRemaining !== null ? "absent" : ""}`}
+                role="status"
+                aria-live="polite"
+              >
+                <ScanFace size={14} />
+                {guestRemaining !== null ? (
+                  <span>
+                    {faceName} no aparece en la cámara. Sus datos se quitarán en{" "}
+                    <b>{guestRemaining} s</b>.
+                  </span>
+                ) : (
+                  <span>
+                    Datos de otra cuenta: <b>{faceName}</b>. Se quitarán si deja de
+                    aparecer en la cámara por 1 minuto.
+                  </span>
+                )}
+              </div>
+            )}
 
             {phraseSuggestions.length > 0 && (
               <div className="tw-phrases">

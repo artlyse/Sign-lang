@@ -2381,3 +2381,13 @@ html[data-theme="dark"] .pr-live-badge.on {
     width: 100%;
   }
 }
+
+/* Práctica: reto con seña de palabra completa */
+.pr-word-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}

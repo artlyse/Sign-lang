@@ -59,6 +59,7 @@ import type {
 } from "../services/training";
 import TrainingPanel from "../components/TrainingPanel";
 import SignReference from "../components/SignReference";
+import WordSignReference from "../components/WordSignReference";
 import { clearSignReferenceCache } from "../services/training";
 import {
   buildWordFrameFeatures,
@@ -134,6 +135,20 @@ const LOCAL_LIBRARY: Record<PracticeMode, Record<PracticeDifficulty, string[]>> 
   },
 };
 
+// Respaldo local (backend caído) de las señas que reconoce el modelo de
+// palabras completas (word_labels.json). Normalmente vienen del backend.
+const LOCAL_WORD_SIGNS: Record<PracticeDifficulty, string[]> = {
+  beginner: ["ADIOS", "AZUL", "BIEN", "HIJA", "HIJO", "HOLA", "MAL", "MAMÁ", "PAPA"],
+  intermediate: ["AMARILLO", "BLANCO", "COLORES", "FAMILIA", "GRACIAS", "HERMANA", "HERMANO", "PERDON"],
+  advanced: ["BUENAS NOCHES", "BUENAS TARDES", "BUENOS DIAS", "CÓMO ESTAS"],
+};
+
+/** Últimas `count` palabras de un texto: en señas de palabra se evalúa lo último hecho. */
+function lastWords(text: string, count: number) {
+  const words = normalize(text).split(" ").filter(Boolean);
+  return words.slice(-Math.max(1, count)).join(" ");
+}
+
 const ALPHABET = "ABCDEFGHIJKLMNÑOPQRSTUVWXYZ".split("");
 
 const DIFFICULTY_LABEL: Record<PracticeDifficulty, string> = {
@@ -146,8 +161,13 @@ function pickLocalChallenge(
   mode: PracticeMode,
   difficulty: PracticeDifficulty,
   previous = "",
+  engine: "letter" | "word" = "letter",
 ) {
-  const options = LOCAL_LIBRARY[mode][difficulty].filter((item) => item !== previous);
+  const source =
+    mode === "word" && engine === "word"
+      ? LOCAL_WORD_SIGNS[difficulty]
+      : LOCAL_LIBRARY[mode][difficulty];
+  const options = source.filter((item) => item !== previous);
   return options[Math.floor(Math.random() * options.length)] ?? previous;
 }
 
@@ -446,6 +466,7 @@ function Practice() {
   const loadChallenge = async (
     nextMode = mode,
     nextDifficulty = difficulty,
+    nextEngine: "letter" | "word" = recognitionEngine,
   ) => {
     const requestId = ++challengeRequestRef.current;
     resetForChallenge();
@@ -461,7 +482,7 @@ function Practice() {
     setLoadingChallenge(true);
     try {
       const challenge = await withTimeout(
-        getPracticeChallenge(nextMode, nextDifficulty, nextMode === "phrase"),
+        getPracticeChallenge(nextMode, nextDifficulty, nextMode === "phrase", nextEngine),
         nextMode === "phrase" ? 9000 : 4000,
       );
       if (requestId !== challengeRequestRef.current) return;
@@ -470,7 +491,9 @@ function Practice() {
     } catch (err) {
       if (requestId !== challengeRequestRef.current) return;
       console.warn("Reto local por fallo del backend:", err);
-      setTarget((previous) => pickLocalChallenge(nextMode, nextDifficulty, previous));
+      setTarget((previous) =>
+        pickLocalChallenge(nextMode, nextDifficulty, previous, nextEngine),
+      );
       setChallengeSource("local");
     } finally {
       if (requestId === challengeRequestRef.current) setLoadingChallenge(false);
@@ -486,10 +509,33 @@ function Practice() {
     setTarget(letter);
   };
 
+  // En "Palabra" el tipo de reconocimiento cambia el reto: con señas de palabra
+  // solo se piden palabras que el modelo conoce; deletreando, cualquier palabra.
+  const challengeEngine = mode === "word" ? recognitionEngine : "letter";
+
   useEffect(() => {
-    loadChallenge(mode, difficulty);
+    loadChallenge(mode, difficulty, challengeEngine);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, difficulty]);
+  }, [mode, difficulty, challengeEngine]);
+
+  // Elegir el tipo de reto también elige el reconocimiento adecuado:
+  // Palabra -> señas de palabra completa; Letra y Frase -> deletreo.
+  const chooseMode = (value: PracticeMode) => {
+    if (active) return;
+    setMode(value);
+    setRecognitionEngine(value === "word" ? "word" : "letter");
+  };
+
+  // Con señas de palabra se evalúa la última palabra hecha (o las últimas, si
+  // el reto tiene varias), no todo lo acumulado; deletreando, el texto completo.
+  const wordSignMode = mode !== "letter" && recognitionEngine === "word";
+  const evaluatedText = (() => {
+    if (mode === "letter" && recognitionEngine === "letter") return currentLetter;
+    const text = recognizedText || (currentLetter !== "-" ? currentLetter : "");
+    return wordSignMode
+      ? lastWords(text, normalize(target).split(" ").filter(Boolean).length)
+      : text;
+  })();
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -881,7 +927,7 @@ function Practice() {
         ? currentLetter !== "-"
           ? currentLetter
           : recognizedText
-        : recognizedText || (currentLetter !== "-" ? currentLetter : "");
+        : evaluatedText;
 
     const averageConfidence =
       confidenceCountRef.current > 0
@@ -923,10 +969,7 @@ function Practice() {
     if (!active || !target) return;
 
     const targetNormalized = normalize(target);
-    const value =
-      mode === "letter" && recognitionEngine === "letter"
-        ? normalize(currentLetter)
-        : normalize(recognizedText || (currentLetter !== "-" ? currentLetter : ""));
+    const value = normalize(evaluatedText);
 
     if (value && value === targetNormalized) {
       const timer = window.setTimeout(() => {
@@ -959,6 +1002,7 @@ function Practice() {
     fallback: "Biblioteca (IA no disponible)",
     local: "Biblioteca local",
     manual: "Elegida por ti",
+    word_model: "Seña de palabra completa",
   };
 
   return (
@@ -1011,7 +1055,7 @@ function Practice() {
               type="button"
               key={value}
               className={mode === value ? "active" : ""}
-              onClick={() => !active && setMode(value)}
+              onClick={() => chooseMode(value)}
               disabled={active}
             >
               <Icon size={15} /> {label}
@@ -1075,7 +1119,7 @@ function Practice() {
             </span>
           </div>
 
-          <div className={`pr-challenge-body ${mode === "letter" ? "split" : ""}`}>
+          <div className={`pr-challenge-body ${mode === "letter" || wordSignMode ? "split" : ""}`}>
             <div className={`pr-target ${targetClass}`}>
               {loadingChallenge ? (
                 <span className="pr-loading">
@@ -1089,9 +1133,20 @@ function Practice() {
             {mode === "letter" && !loadingChallenge && targetLetters[0] && (
               <SignReference label={targetLetters[0]} size={150} />
             )}
+
+            {wordSignMode && !loadingChallenge && target && (
+              <WordSignReference word={target} size={150} />
+            )}
           </div>
 
-          {mode !== "letter" && !loadingChallenge && targetLetters.length > 0 && (
+          {wordSignMode && !loadingChallenge && target && (
+            <p className="pr-word-hint">
+              <Users size={15} /> Haz la seña completa de{" "}
+              <b>{normalize(target)}</b>; no hace falta deletrearla.
+            </p>
+          )}
+
+          {mode !== "letter" && !wordSignMode && !loadingChallenge && targetLetters.length > 0 && (
             <div className="pr-strip">
               {targetLetters.slice(0, 24).map((letter, index) => (
                 <SignReference
