@@ -14,6 +14,7 @@ import Statistics from "./pages/Statistics";
 import Help from "./pages/Help";
 import Settings from "./pages/Settings";
 import Translator from "./pages/Translator";
+import { GuestConversation } from "./components/SharedConversation";
 import Practice from "./pages/Practice";
 
 import Login from "./pages/Login";
@@ -243,4 +244,7 @@ useEffect(() => {
   );
 }
 
-export default App;
+export default function AppEntry() {
+  const roomId = new URLSearchParams(window.location.search).get("sala");
+  return roomId ? <GuestConversation id={roomId} /> : <App />;
+}

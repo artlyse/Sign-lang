@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, face, gestures, language, learning, practice, recognition, sessions, templates, training, users
+from app.api import auth, conversation, face, gestures, language, learning, practice, recognition, sessions, templates, training, users
 from app.config import APP_NAME, CORS_ORIGINS, ENVIRONMENT
 from app.database import database_health, init_db
 from app.websocket import recognition_ws_router
@@ -45,6 +45,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(conversation.router)
 app.include_router(users.router)
 app.include_router(sessions.router)
 app.include_router(recognition.router)

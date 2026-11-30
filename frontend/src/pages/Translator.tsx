@@ -2,6 +2,7 @@
  * Pantalla principal de traducción. Orquesta cámara, MediaPipe, WebSocket, modo Letras/Palabras, sugerencias, Qwen y TTS.
  */
 
+import { SharedRoomControls, useSharedConversation } from "../components/SharedConversation";
 import { useEffect, useRef, useState } from "react";
 import {
   Camera,
@@ -426,6 +427,15 @@ function Translator() {
   const aiForRef = useRef("");
   const aiTimeoutRef = useRef<number | undefined>(undefined);
   const [thread, setThread] = useState<ChatMessage[]>([]);
+  const shared = useSharedConversation();
+  const visibleThread: ChatMessage[] = shared.invite
+    ? (shared.room?.messages ?? []).map((message, index) => ({
+        id: index,
+        from: message.role === "host" ? "user" : "staff",
+        text: message.text,
+        time: new Date(message.sent_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      }))
+    : thread;
   const threadRef = useRef<HTMLDivElement>(null);
   const [aiCorrecting, setAiCorrecting] = useState(false);
   const [aiCorrectionError, setAiCorrectionError] = useState("");
@@ -1390,7 +1400,7 @@ const initialize = async () => {
 
   useEffect(() => {
     threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: "smooth" });
-  }, [thread.length]);
+  }, [visibleThread.length]);
 
   // Al terminar de hablar, la respuesta del personal pasa al chat.
   const wasListeningRef = useRef(false);
@@ -1456,9 +1466,11 @@ const initialize = async () => {
       ? { text: aiSentence, source: "ia" }
       : { text: formatSentence(signedWords), source: fromTemplate ? "plantilla" : "auto" };
 
-  const enviarMensaje = () => {
+  const enviarMensaje = async () => {
     if (!finalMessage.text) return;
-    setThread((list) => [
+    if (shared.invite) {
+      if (!(await shared.send(finalMessage.text))) return;
+    } else setThread((list) => [
       ...list,
       {
         id: Date.now(),
@@ -1709,13 +1721,13 @@ const initialize = async () => {
                 <MessageSquareText size={17} /> Conversación
               </h3>
               <p>
-                {thread.length > 0
-                  ? `${thread.length} ${thread.length === 1 ? "mensaje" : "mensajes"}`
+                {visibleThread.length > 0
+                  ? `${visibleThread.length} ${visibleThread.length === 1 ? "mensaje" : "mensajes"}`
                   : "Los mensajes enviados aparecerán aquí"}
               </p>
             </div>
             <div className="tw-head-actions">
-              {thread.length > 0 && (
+              {!shared.invite && thread.length > 0 && (
                 <button
                   type="button"
                   className="tw-icon-button"
@@ -1738,19 +1750,21 @@ const initialize = async () => {
             </div>
           </header>
 
+          <SharedRoomControls shared={shared} />
+
           {/* -------- Historial: lo que se dijo de verdad -------- */}
-          <div className="tw-thread" ref={threadRef}>
-            {thread.length === 0 ? (
+          <div className="tw-thread" ref={threadRef} role="log" aria-label="Mensajes de la conversación">
+            {visibleThread.length === 0 ? (
               <div className="tw-thread-empty">
                 Señas → revisa el mensaje final abajo → <strong>Enviar</strong>.
                 <br />
-                Las respuestas del personal también se agregan aquí.
+                {shared.invite ? "Las respuestas del invitado aparecerán aquí." : "Las respuestas del personal también se agregan aquí."}
               </div>
             ) : (
-              thread.map((item) => (
+              visibleThread.map((item) => (
                 <div key={item.id} className={`tw-bubble ${item.from}`}>
                   <small>
-                    {item.from === "user" ? personName || "Persona" : "Personal"} ·{" "}
+                    {item.from === "user" ? personName || "Persona" : shared.invite ? "Invitado" : "Personal"} ·{" "}
                     {item.time}
                   </small>
                   <p>{item.text}</p>
@@ -2020,7 +2034,7 @@ const initialize = async () => {
               type="button"
               className="tw-primary"
               onClick={enviarMensaje}
-              disabled={!finalMessage.text}
+              disabled={!finalMessage.text || Boolean(shared.invite && (!shared.room?.guest_joined || shared.room.closed || shared.busy))}
               title="Agregar el mensaje final a la conversación"
             >
               <Send size={15} /> Enviar
