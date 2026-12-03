@@ -2,16 +2,19 @@
  * Cliente REST del módulo de práctica.
  */
 
-import { authenticatedFetch } from "./auth";
+import { authenticatedFetch, readApiError } from "./auth";
+import type { PersonalModelStatus, TrainingSampleInput } from "./training";
 
 export type PracticeMode = "letter" | "word" | "phrase";
 export type PracticeDifficulty = "beginner" | "intermediate" | "advanced";
+/** Cómo se hace el reto: deletreando ("letter") o con señas de palabra completa ("word"). */
+export type PracticeEngine = "letter" | "word";
 
 export type PracticeChallenge = {
   mode: PracticeMode;
   difficulty: PracticeDifficulty;
   text: string;
-  source: "library" | "qwen" | "fallback";
+  source: "library" | "qwen" | "fallback" | "word_model";
 };
 
 export type PracticeProgress = {
@@ -48,17 +51,27 @@ export type PracticeAttemptResult = {
   progress: PracticeProgress;
   level_up: boolean;
   badge: string | null;
+  training?: {
+    saved: number;
+    skipped: number;
+    verified: boolean;
+    reason?: string;
+    language_feedback?: number;
+    personal_model?: PersonalModelStatus;
+  } | null;
 };
 
 export async function getPracticeChallenge(
   mode: PracticeMode,
   difficulty: PracticeDifficulty,
   useAi = true,
+  engine: PracticeEngine = "letter",
 ): Promise<PracticeChallenge> {
   const params = new URLSearchParams({
     mode,
     difficulty,
     use_ai: String(useAi),
+    engine,
   });
 
   const response = await authenticatedFetch(
@@ -66,8 +79,7 @@ export async function getPracticeChallenge(
   );
 
   if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    throw new Error(detail?.detail ?? "No se pudo generar el ejercicio");
+    throw new Error(await readApiError(response, "No se pudo generar el ejercicio"));
   }
 
   return response.json();
@@ -93,6 +105,7 @@ export async function savePracticeAttempt(payload: {
   recognized_text: string;
   duration_ms: number;
   confidence: number;
+  samples?: TrainingSampleInput[];
 }): Promise<PracticeAttemptResult> {
   const response = await authenticatedFetch("/api/practice/attempt", {
     method: "POST",
@@ -103,8 +116,7 @@ export async function savePracticeAttempt(payload: {
   });
 
   if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    throw new Error(detail?.detail ?? "No se pudo guardar el intento");
+    throw new Error(await readApiError(response, "No se pudo guardar el intento"));
   }
 
   return response.json();
