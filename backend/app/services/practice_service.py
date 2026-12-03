@@ -168,6 +168,21 @@ def serialize_progress(db: Session, user_id: int) -> dict:
     }
 
 
+def word_sign_challenges(labels: Iterable[str], difficulty: str) -> list[str]:
+    """Palabras que el modelo de señas completas sabe reconocer, por dificultad.
+
+    Inicial: palabras cortas; Intermedio: palabras largas; Avanzado: expresiones
+    de varias palabras (BUENOS DIAS, CÓMO ESTAS...).
+    """
+    words = [str(label).replace("_", " ").strip().upper() for label in labels if str(label).strip()]
+    buckets = {
+        "beginner": [w for w in words if " " not in w and len(w) <= 5],
+        "intermediate": [w for w in words if " " not in w and len(w) > 5],
+        "advanced": [w for w in words if " " in w],
+    }
+    return buckets.get(difficulty) or words
+
+
 def create_challenge(mode: str, difficulty: str) -> str:
     if mode == "letter":
         return random.choice(LETTERS[difficulty])
