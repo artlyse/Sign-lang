@@ -121,8 +121,11 @@ def create_room(body: CreateRoom, user: User = Depends(get_current_user)):
     with lock:
         for expired in [key for key, room in rooms.items() if room.expires_at <= time()]:
             del rooms[expired]
-        if any(room.owner == user.id and not room.closed for room in rooms.values()):
-            raise HTTPException(409, "Ya tienes una sala abierta. Vuelve al Traductor donde la creaste.")
+        # Una sala por cuenta: abrir otra cierra la anterior (por ejemplo, si se cerró o
+        # recargó la pestaña donde estaba, que es la única que guardaba la invitación).
+        for previous in [key for key, room in rooms.items() if room.owner == user.id]:
+            rooms[previous].closed = True
+            del rooms[previous]
         if len(rooms) >= MAX_ROOMS:
             raise HTTPException(503, "Hay demasiadas salas. Intenta más tarde.")
         rooms[room_id] = Room(user.id, invitation, time() + ROOM_TTL)

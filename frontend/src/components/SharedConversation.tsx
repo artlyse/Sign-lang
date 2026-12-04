@@ -146,7 +146,18 @@ export function useSharedConversation() {
     pendingMessage.current = null;
   }
 
+  const roomRef = useRef<RoomState | null>(null);
+  roomRef.current = room;
   const finish = useCallback(() => {
+    // La sala ya no existe en el servidor. Si esta pestaña nunca llegó a verla (por
+    // ejemplo, una invitación guardada antes de reiniciar el backend), se descarta en
+    // silencio para que vuelva a aparecer "Compartir conversación".
+    if (!roomRef.current) {
+      sessionStorage.removeItem("signlang-host-room");
+      setInvite(null);
+      setPollError("");
+      return;
+    }
     setRoom((current) => ({ guest_joined: false, messages: [], ...current, closed: true }));
   }, []);
   useRoomPolling(room?.closed ? null : address, false, "", acceptState, setPollError, finish);
