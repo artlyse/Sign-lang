@@ -1,6 +1,6 @@
 import { Hand, LoaderCircle, LockKeyhole, MessagesSquare, Send, WifiOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { authenticatedFetch, readApiError } from "../services/auth";
+import { API_URL, authenticatedFetch, readApiError } from "../services/auth";
 import "./SharedConversation.css";
 
 interface SharedMessage {
@@ -107,7 +107,7 @@ async function hostRequest<T>(address: string, body?: unknown, signal = AbortSig
 async function guestRequest(address: string, key: string, body?: unknown, signal?: AbortSignal): Promise<RoomState> {
   const headers = new Headers({ "X-Guest-Key": key });
   if (body !== undefined) headers.set("Content-Type", "application/json");
-  const response = await fetch(address, {
+  const response = await fetch(`${API_URL}${address}`, {
     headers, cache: "no-store", signal,
     method: body === undefined ? "GET" : "POST",
     body: body === undefined ? undefined : JSON.stringify(body),
